@@ -84,3 +84,28 @@ curl -X POST 'http://localhost:3000/admin/users/<ID>/approve' \
 ```
 
 Luego iniciar sesión en `/auth/login` para obtener un JWT. Los artículos se cargan externamente en la tabla PostgreSQL `articles`; después de cargar uno, se puede crear un pedido autenticado en `POST /orders` con `Authorization: Bearer <JWT>`.
+
+## Despliegue temporal en Railway
+
+Railway es una opción adecuada para presentar el proyecto durante la evaluación y luego eliminarlo. Se pueden crear tres servicios de aplicación desde GitHub y las bases PostgreSQL y MongoDB desde el mismo proyecto.
+
+1. Crear un proyecto en Railway y añadir PostgreSQL y MongoDB.
+2. Crear los servicios `auth-service`, `core-service` y `gateway` desde este repositorio.
+3. Para cada servicio de aplicación, configurar su directorio raíz como `/`, su ruta de Dockerfile y el dominio público:
+   - `auth-service`: Dockerfile `auth-service/Dockerfile`
+   - `core-service`: Dockerfile `core-service/Dockerfile`
+   - `gateway`: Dockerfile `gateway/Dockerfile`
+4. Obtener las URLs públicas de auth-service y core-service. Configurar el gateway con:
+   - `AUTH_SERVICE_URL=https://<dominio-auth>`
+   - `CORE_SERVICE_URL=https://<dominio-core>`
+5. Configurar las variables de los servicios:
+   - Auth: `MONGODB_URI`, `JWT_SECRET`, `ADMIN_API_KEY`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `PORT=3000`
+   - Core: `DATABASE_URL`, `JWT_SECRET`, `PORT=3001`
+   - `JWT_SECRET` debe ser exactamente el mismo en auth y core.
+6. Ejecutar el esquema inicial desde el terminal de PostgreSQL:
+
+```sh
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f core-service/init.sql
+```
+
+7. Crear el dominio público del gateway y abrirlo. El administrador se crea al iniciar auth-service usando `ADMIN_EMAIL` y `ADMIN_PASSWORD`.
