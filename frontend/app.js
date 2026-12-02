@@ -137,8 +137,16 @@ async function loadRecommendations() {
         });
         const data = await response.json();
         if (!response.ok) {
-            message.textContent = '';
-            showAlert(data.error || 'No se pudieron cargar las recomendaciones.');
+            const errorMessage = data.error || 'No se pudieron cargar las recomendaciones.';
+            message.textContent = errorMessage;
+            showAlert(errorMessage);
+            return;
+        }
+
+        if (!Array.isArray(data.articles)) {
+            const errorMessage = 'El servicio devolvió una respuesta de recomendaciones inválida.';
+            message.textContent = errorMessage;
+            showAlert(errorMessage);
             return;
         }
 
@@ -151,8 +159,10 @@ async function loadRecommendations() {
                     : 'Sugerencias basadas en tus compras y en los artículos más elegidos.')
             : 'Por ahora no hay artículos disponibles para recomendar.';
     } catch (error) {
-        message.textContent = '';
-        showAlert('Error de conexión al cargar las recomendaciones.');
+        console.error('Could not load recommendations:', error);
+        const errorMessage = 'Error de conexión al cargar las recomendaciones.';
+        message.textContent = errorMessage;
+        showAlert(errorMessage);
     }
 }
 
