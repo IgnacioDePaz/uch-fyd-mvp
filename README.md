@@ -95,7 +95,7 @@ Railway es una opción adecuada para presentar el proyecto durante la evaluació
    - `auth-service`: Dockerfile `auth-service/Dockerfile`
    - `core-service`: Dockerfile `core-service/Dockerfile`
    - `gateway`: Dockerfile `gateway/Dockerfile`
-4. Obtener las URLs públicas de auth-service y core-service. Configurar el gateway con:
+4. Obtener los dominios públicos de auth-service y core-service. Configurar el gateway con sus URLs HTTPS (sin barra final):
    - `AUTH_SERVICE_URL=https://<dominio-auth>`
    - `CORE_SERVICE_URL=https://<dominio-core>`
 5. Configurar las variables de los servicios:
