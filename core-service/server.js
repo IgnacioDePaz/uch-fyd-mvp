@@ -8,6 +8,8 @@ const { Pool } = require("pg");
 const PORT = Number(process.env.PORT || 3001);
 const DATABASE_URL = process.env.DATABASE_URL;
 const JWT_SECRET = process.env.JWT_SECRET;
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
+const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
 
 if (!DATABASE_URL) {
   throw new Error("DATABASE_URL environment variable is required");
@@ -86,6 +88,8 @@ app.get("/catalog/recommendations", requireAuthentication, async (req, res) => {
             articles.name AS "nombre",
             articles.stock AS "stockDisponible",
             articles.unit_price AS "precioUnitario",
+            COALESCE(collaborative_scores.score, 0) AS "comprasSimilares",
+            COALESCE(popularity.units_sold, 0) AS "ventasComunidad",
             CASE
               WHEN COALESCE(collaborative_scores.score, 0) > 0
                 THEN 'Clientes con compras similares también eligieron este artículo'
@@ -107,11 +111,41 @@ app.get("/catalog/recommendations", requireAuthentication, async (req, res) => {
      ORDER BY COALESCE(collaborative_scores.score, 0) DESC,
               COALESCE(popularity.units_sold, 0) DESC,
               articles.name,
-              articles.code
-     LIMIT 6`,
+              articles.code`,
     [req.userId],
   );
-  return res.json({ articles: result.rows });
+
+  const fallbackArticles = result.rows.slice(0, 6);
+  if (!GEMINI_API_KEY) {
+    return res.json({
+      articles: fallbackArticles,
+      ia: { habilitada: false, motivo: "La IA no está configurada; se muestran recomendaciones locales" },
+    });
+  }
+
+  const historyResult = await pool.query(
+    `SELECT articles.code AS "codigo",
+            articles.name AS "nombre",
+            SUM(orders.quantity)::INTEGER AS "unidadesCompradas"
+     FROM orders
+     JOIN articles ON articles.code = orders.article_code
+     WHERE orders.user_id = $1
+     GROUP BY articles.code, articles.name
+     ORDER BY SUM(orders.quantity) DESC, articles.name
+     LIMIT 50`,
+    [req.userId],
+  );
+
+  const aiArticles = await getGeminiRecommendations(
+    result.rows,
+    historyResult.rows,
+    fallbackArticles,
+  );
+
+  return res.json({
+    articles: aiArticles.articles,
+    ia: aiArticles.ia,
+  });
 });
 
 app.get("/catalog/articles/:code", async (req, res) => {
@@ -249,6 +283,143 @@ function formatOrder(order) {
     precioUnitarioHistorico: order.unit_price,
     importeTotal: order.total_amount,
   };
+}
+
+async function getGeminiRecommendations(candidates, purchaseHistory, fallback) {
+  if (candidates.length === 0) {
+    return {
+      articles: [],
+      ia: { habilitada: true, usada: false, motivo: "No hay candidatos disponibles" },
+    };
+  }
+
+  const prompt = [
+    "Eres un asistente de recomendaciones para una tienda escolar.",
+    "Elige hasta seis artículos disponibles que recomendarías a esta persona.",
+    "Basa la elección en su historial de compras y usa las compras similares y ventas de la comunidad como contexto adicional.",
+    "No recomiendes artículos que aparecen en el historial.",
+    "Elige únicamente artículos de ARTICULOS_DISPONIBLES; no inventes códigos, precios ni stock.",
+    "No te limites a copiar el orden de entrada: selecciona los artículos más relevantes para esta persona.",
+    "Devuelve exclusivamente JSON válido con este formato:",
+    '{"articulos":[{"codigo":"ART-001","motivo":"Texto breve"}]}',
+    `HISTORIAL_DE_COMPRAS=${JSON.stringify(purchaseHistory)}`,
+    `ARTICULOS_DISPONIBLES=${JSON.stringify(candidates.map((article) => ({
+      codigo: article.codigo,
+      nombre: article.nombre,
+      stockDisponible: article.stockDisponible,
+      precioUnitario: article.precioUnitario,
+      comprasSimilares: article.comprasSimilares,
+      ventasComunidad: article.ventasComunidad,
+    })))}`,
+  ].join("\n");
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10_000);
+
+  try {
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_MODEL)}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.2,
+            maxOutputTokens: 800,
+            responseMimeType: "application/json",
+          },
+        }),
+        signal: controller.signal,
+      },
+    );
+
+    if (!response.ok) {
+      const detail = await response.text();
+      console.error("Gemini recommendation request failed:", response.status, detail);
+      return {
+        articles: fallback,
+        ia: { habilitada: true, usada: false, motivo: "La IA no estuvo disponible; se muestran recomendaciones locales" },
+      };
+    }
+
+    const payload = await response.json();
+    const text = payload?.candidates?.[0]?.content?.parts?.[0]?.text;
+    const parsed = parseGeminiJson(text);
+    if (!parsed || !Array.isArray(parsed.articulos)) {
+      return {
+        articles: fallback,
+        ia: { habilitada: true, usada: false, motivo: "La IA devolvió una respuesta no válida; se muestran recomendaciones locales" },
+      };
+    }
+
+    const candidateByCode = new Map(
+      candidates.map((article) => [String(article.codigo), article]),
+    );
+    const purchasedCodes = new Set(
+      purchaseHistory.map((article) => String(article.codigo)),
+    );
+    const seen = new Set();
+    const articles = parsed.articulos
+      .map((item) => {
+        const code = String(item?.codigo || "");
+        const candidate = candidateByCode.get(code);
+        if (!candidate || purchasedCodes.has(code) || seen.has(code)) {
+          return null;
+        }
+        seen.add(code);
+        return {
+          codigo: candidate.codigo,
+          nombre: candidate.nombre,
+          stockDisponible: candidate.stockDisponible,
+          precioUnitario: candidate.precioUnitario,
+          motivo: typeof item.motivo === "string" && item.motivo.trim()
+            ? item.motivo.trim().slice(0, 240)
+            : candidate.motivo,
+        };
+      })
+      .filter(Boolean)
+      .slice(0, 6);
+
+    if (articles.length === 0) {
+      return {
+        articles: fallback,
+        ia: { habilitada: true, usada: false, motivo: "La IA no pudo validar los artículos; se muestran recomendaciones locales" },
+      };
+    }
+
+    return {
+      articles,
+      ia: { habilitada: true, usada: true, modelo: GEMINI_MODEL },
+    };
+  } catch (error) {
+    console.error("Gemini recommendation request error:", error);
+    return {
+      articles: fallback,
+      ia: { habilitada: true, usada: false, motivo: "La IA no respondió; se muestran recomendaciones locales" },
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function parseGeminiJson(text) {
+  if (typeof text !== "string") {
+    return null;
+  }
+  try {
+    return JSON.parse(text);
+  } catch (_error) {
+    const match = text.match(/\{[\s\S]*\}/);
+    if (!match) {
+      return null;
+    }
+    try {
+      return JSON.parse(match[0]);
+    } catch (_secondError) {
+      return null;
+    }
+  }
 }
 
 app.use((error, _req, res, _next) => {

@@ -144,7 +144,11 @@ async function loadRecommendations() {
 
         renderArticles(grid, data.articles, true);
         message.textContent = data.articles.length
-            ? 'Sugerencias basadas en tus compras y en los artículos más elegidos.'
+            ? (data.ia && data.ia.usada
+                ? 'Sugerencias generadas con IA a partir de tus compras y las de la comunidad.'
+                : data.ia
+                    ? data.ia.motivo
+                    : 'Sugerencias basadas en tus compras y en los artículos más elegidos.')
             : 'Por ahora no hay artículos disponibles para recomendar.';
     } catch (error) {
         message.textContent = '';
